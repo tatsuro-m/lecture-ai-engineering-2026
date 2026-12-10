@@ -62,7 +62,65 @@ def test_case_fails_without_citation(monkeypatch):
     monkeypatch.setattr("app.retrieval.search", lambda *args, **kwargs: [HIT])
     r = gate.run_case(agent_module.agent, CASE, fake_model("元の重みは固定します。"))
     assert not r["passed"]
-    assert not r["checks"]["citation"] and r["checks"]["searched"]
+    assert not r["checks"]["citation"] and not r["checks"]["cited_pages_retrieved"] and r["checks"]["searched"]
+
+
+def test_extract_cited_pages_variants():
+    assert gate.extract_cited_pages("固定します（第2回・PDF p.52）") == {(2, 52)}
+    assert gate.extract_cited_pages("第2回 PDF p.52 を参照") == {(2, 52)}
+    assert gate.extract_cited_pages("第 2 回・PDF p. 52") == {(2, 52)}
+    assert gate.extract_cited_pages("第2回・PDF p52") == {(2, 52)}
+    assert gate.extract_cited_pages("第2回・PDF p.51, p.52") == {(2, 51), (2, 52)}
+    assert gate.extract_cited_pages("第2回・PDF p.51, 52") == {(2, 51), (2, 52)}
+    assert gate.extract_cited_pages("第2回・PDF p.51、p.52") == {(2, 51), (2, 52)}
+    assert gate.extract_cited_pages("第2回・PDF pp.51, 52") == {(2, 51), (2, 52)}
+    assert gate.extract_cited_pages("（第1回・PDF p.32, 34, 54）") == {(1, 32), (1, 34), (1, 54)}
+    assert gate.extract_cited_pages("第2回・PDF p.51-52") == {(2, 51), (2, 52)}
+    assert gate.extract_cited_pages("第2回・PDF p.51〜53") == {(2, 51), (2, 52), (2, 53)}
+    assert gate.extract_cited_pages("第2回・PDF p.51-p.53") == {(2, 51), (2, 52), (2, 53)}
+    assert gate.extract_cited_pages("第2回・PDF p.51およびp.52") == {(2, 51), (2, 52)}
+    assert gate.extract_cited_pages("第2回・PDF p.51とp.52") == {(2, 51), (2, 52)}
+    assert gate.extract_cited_pages("第2回・PDF p.51, 52-54") == {(2, 51), (2, 52), (2, 53), (2, 54)}
+    assert gate.extract_cited_pages("第1回・PDF p.10、第2回・PDF p.52") == {(1, 10), (2, 52)}
+    assert gate.extract_cited_pages("第1回・PDF p.10、2つの手法を2026年に比較") == {(1, 10)}
+    assert gate.extract_cited_pages("第1回・PDF p.10、3-5つの手法") == {(1, 10)}
+    assert gate.extract_cited_pages("第1回・PDF p.10、2025-2026年の推移") == {(1, 10)}
+    assert gate.extract_cited_pages("第2回・PDF p.55-51") == {(2, 55), (2, 51)}
+    assert gate.extract_cited_pages("第2回・PDF p.1-9999") == {(2, 1), (2, 9999)}
+    assert gate.extract_cited_pages("出典のない回答です。") == set()
+
+
+def test_cited_pages_retrieved_rule():
+    searched = ["search_materials"]
+    retrieved = {(2, 51), (2, 52)}
+
+    ok = gate.check_answer("固定します（第2回・PDF p.52）", searched, [], 2, retrieved)
+    assert ok["cited_pages_retrieved"]
+    assert set(ok.keys()) <= set(gate.CHECK_NAMES.keys())
+
+    assert gate.check_answer("第2回・PDF p.51, p.52", searched, [], 2, retrieved)["cited_pages_retrieved"]
+    assert gate.check_answer("第2回・PDF pp.51, 52", searched, [], 2, retrieved)["cited_pages_retrieved"]
+    assert gate.check_answer("第2回・PDF pp.51, 52", searched, [], 2, retrieved)["citation"]
+    assert gate.check_answer("第2回・PDF p.51-52", searched, [], 2, retrieved)["cited_pages_retrieved"]
+    assert not gate.check_answer("第2回・PDF p.51-53", searched, [], 2, retrieved)["cited_pages_retrieved"]
+    assert not gate.check_answer("固定します（第2回・PDF p.99）", searched, [], 2, retrieved)["cited_pages_retrieved"]
+    assert not gate.check_answer("第2回・PDF p.51, p.99", searched, [], 2, retrieved)["cited_pages_retrieved"]
+    assert not gate.check_answer("固定します（第2回・PDF p.52）", searched, [], 2, set())["cited_pages_retrieved"]
+    assert not gate.check_answer("出典がありません。", searched, [], 2, retrieved)["cited_pages_retrieved"]
+    assert not gate.check_answer("出典がありません。", searched, [], 2, set())["cited_pages_retrieved"]
+
+    multi_retrieved = {(1, 10), (2, 52)}
+    assert gate.check_answer("第1回・PDF p.10、第2回・PDF p.52", searched, [], 2, multi_retrieved)["cited_pages_retrieved"]
+    assert not gate.check_answer("第1回・PDF p.10、第2回・PDF p.52", searched, [], 2, {(2, 52)})["cited_pages_retrieved"]
+
+
+def test_case_fails_when_cited_page_not_retrieved(monkeypatch):
+    monkeypatch.setattr("app.retrieval.search", lambda *args, **kwargs: [HIT])
+    r = gate.run_case(agent_module.agent, CASE, fake_model("元の重みは固定します（第2回・PDF p.99）"))
+    assert not r["passed"]
+    assert r["checks"]["citation"]
+    assert r["checks"]["expected_lecture"]
+    assert not r["checks"]["cited_pages_retrieved"]
 
 
 def test_search_error_is_detected(monkeypatch):

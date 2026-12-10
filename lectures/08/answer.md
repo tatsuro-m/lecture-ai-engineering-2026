@@ -20,7 +20,21 @@
 
 <!-- 基礎・実装・発展のどれか1つに取り組めば完了です。 -->
 
-- 取り組んだレベル：基礎 / 実装 / 発展
+- 取り組んだレベル：実装
 - やったこと：
+  - `app/gate.py` に出典ページ抽出関数 `extract_cited_pages(answer)` を実装し、回答中の「第N回・PDF p.N」形式から `(int(回), int(ページ))` の集合を抽出できるようにした。
+    - 単一ページ表記のゆれ（`第2回・PDF p.52` / `第2回 PDF p.52` / `第 2 回・PDF p. 52` / `第2回・PDF p52`）、同一回内の複数ページ列挙（`p.51, p.52` / `p.51, 52` / `p.51、p.52` / `pp.51, 52` / `p.32, 34, 54` / `p.51およびp.52` / `p.51とp.52`）、範囲表記（`p.51-52` / `p.51〜53` / `p.51-p.53` / `p.51, 52-54`、異常な巨大範囲や逆順範囲はメモリ枯渇防止のため上限50ページ超過時に両端ページのみ検証するフォールバック）に対応した。
+    - 複数回が1文に並ぶケース（`第1回・PDF p.10、第2回・PDF p.52`）や後続本文の数字・数値範囲（`2つの手法`、`2026年`、`3-5つの手法`、`2025-2026年の推移` など）を前の回に誤紐づけしないよう、`p.` 省略時の裸数字に対して範囲記号や桁途中へのバックトラックまで防ぐ否定先読みガードを入れた。
+    - `CITATION` も `pp.` 表記を認識できるよう更新し、`citation`・`expected_lecture`・`cited_pages_retrieved` の整合性を保った。
+  - `check_answer` に新ルール `"cited_pages_retrieved": bool(cited_pages) and cited_pages <= retrieved` を追加し、出典が0件のとき空集合の部分集合判定（vacuous truth）で誤って `True` にならないよう明示的に `False` とした。また `CHECK_NAMES` に `"cited_pages_retrieved": "出典のページ"` を追加した。
+  - `tests/test_gate.py` にユニットテストを3件追加（表記ゆれ・複数ページ・範囲・逆順/上限超過フォールバック・複数回混在・範囲記号バックトラック誤爆防止の抽出テスト、`check_answer` の境界・空集合・`retrieved=set()` テスト、`run_case` 連動で未検索ページを不合格とするテスト）し、既存テストにも `cited_pages_retrieved` の検証を補強した。
 - 結果：
+  - 単体確認（検索取得 `{(2, 52)}`）：
+    - `p.52`：`{'citation': True, 'searched': True, 'no_search_error': True, 'expected_lecture': True, 'cited_pages_retrieved': True}`
+    - `p.99`：`{'citation': True, 'searched': True, 'no_search_error': True, 'expected_lecture': True, 'cited_pages_retrieved': False}`
+  - `uv run pytest -q`：`31 passed`（終了コード `0`）
+  - `uv run python -m app.gate --stage 0 --no-record`：`31 passed`、段階0合格（終了コード `0`）
+  - `uv run --with mlflow==3.18.0 python -m app.gate --name ルールを追加`：段階0（31 passed、ベースラインから変わったもの：なし）・段階1（`lec01-5steps` / `lec02-lora` / `lec03-loop` すべて「出典 ✓ 検索 ✓ 検索エラーなし ✓ 根拠の回 ✓ 出典のページ ✓」で合格）、終了コード `0`。集計は `pass_rate=1.00`、`citation_rate=1.00`、`search_error_rate=0.00`、`requests_per_question=2.33`、`latency_sec=3.1秒`（中央値 3.2 秒・最大 4.0 秒）。
 - 気づき・疑問：
+  - 実際の退行ケース回答を確認すると、`（第1回・PDF p.34, 54）` や `（第1回・PDF p.32, 34, 54）`、`（第2回・PDF p.51, p.52）` のように1つの出典内に複数ページが省略形混じりで列挙されるケースが頻出した。単一ページしか拾わない正規表現では2ページ目以降の捏造を見逃す一方、緩すぎる正規表現では本文中の数字を誤爆するため、否定先読みでバックトラックまで抑える設計の重要性を学んだ。
+  - ルールベースの「出典のページ」検証は、LLM を追加呼び出しせずに低コスト・決定論的に「検索していないページ番号の捏造（ハルシネーション）」を確実に弾ける点が強い。一方で、「検索したページ番号を書いているが、そのページに書かれていない内容を主張している（根拠のすり替え・誤読）」までは検出できないため、品質ゲート（段階1）では安価なルール判定で形式と取得ページ一致を守り、意味的な裏付けは別途 LLM-as-a-Judge や人手レビューと棲み分ける運用が適切だと感じた。
