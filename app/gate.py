@@ -33,8 +33,27 @@ MLFLOW_DIR = ROOT / ".cache" / "mlflow"
 EXPERIMENT = "lec08-gate"
 
 # 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
-CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
+CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*pp?\.?\s*\d+")
+_PAGE_RANGE = r"\d+(?:\s*[-–—~〜]\s*(?:pp?\.?\s*)?\d+)?"
+_BARE_PAGE_GUARD = (
+    r"(?!\d|\.\d|\s*[-–—~〜]"
+    r"|\s*(?:回|つ|番|件|個|点|章|節|行|語|種|年|月|日|時|分|秒|%|％|次元|倍|割|万|千|百))"
+)
+_PAGE_LIST = (
+    rf"pp?\.?\s*{_PAGE_RANGE}"
+    rf"(?:\s*(?:[,、・･/／]\s*(?:pp?\.?\s*{_PAGE_RANGE}|{_PAGE_RANGE}{_BARE_PAGE_GUARD})"
+    rf"|(?:および|と)\s*pp?\.?\s*{_PAGE_RANGE}))*"
+)
+CITATION_PAGES = re.compile(rf"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*({_PAGE_LIST})")
+_PAGE_ITEM = re.compile(r"(?:pp?\.?\s*)?(\d+)(?:\s*[-–—~〜]\s*(?:pp?\.?\s*)?(\d+))?")
+_MAX_PAGE_RANGE = 50
+CHECK_NAMES = {
+    "citation": "出典",
+    "searched": "検索",
+    "no_search_error": "検索エラーなし",
+    "expected_lecture": "根拠の回",
+    "cited_pages_retrieved": "出典のページ",
+}
 
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
@@ -150,6 +169,29 @@ def stage0(current: dict, baseline: dict | None) -> bool:
 
 
 # ---------------------------------------------------------------- 段階1
+def extract_cited_pages(answer: str) -> set[tuple[int, int]]:
+    """回答の中の出典「第N回・PDF p.N」から (回, ページ) の集合を取り出す。"""
+    pages: set[tuple[int, int]] = set()
+    for match in CITATION_PAGES.finditer(answer):
+        lecture = int(match.group(1))
+        page_spec = match.group(2)
+        for item in _PAGE_ITEM.finditer(page_spec):
+            start = int(item.group(1))
+            end_str = item.group(2)
+            if end_str is None:
+                pages.add((lecture, start))
+            else:
+                end = int(end_str)
+                # 異常な巨大範囲（例: p.1-9999）によるメモリ枯渇・DoS や逆順範囲（例: p.55-51）を避けるため、
+                # 展開は _MAX_PAGE_RANGE 以内の昇順範囲に限定し、それ以外は両端ページのみを検証対象とする
+                if start <= end and end - start <= _MAX_PAGE_RANGE:
+                    pages.update((lecture, p) for p in range(start, end + 1))
+                else:
+                    pages.add((lecture, start))
+                    pages.add((lecture, end))
+    return pages
+
+
 def check_answer(answer: str, called: list[str], search_errors: list[str], expect_lecture: int,
                  retrieved: set[tuple[int, int]]) -> dict:
     """ルールで判定する。どれも LLM を呼ばずに決まる。
@@ -157,12 +199,13 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
     retrieved は、検索で取得したページの (回, ページ) の集まり。例: {(2, 51), (2, 52)}
     """
     cited = {int(n) for n in CITATION.findall(answer)}
-    # TODO(第8回 宿題・実装): 回答に書いたページが retrieved に含まれるかを確かめるルールを足そう
+    cited_pages = extract_cited_pages(answer)
     return {
         "citation": bool(cited),
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
         "expected_lecture": expect_lecture in cited,
+        "cited_pages_retrieved": bool(cited_pages) and cited_pages <= retrieved,
     }
 
 
